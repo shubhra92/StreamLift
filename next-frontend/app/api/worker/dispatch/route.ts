@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
   const now = Date.now();
 
   // ── 0. Mark stuck downloads as failed ────────────────────────────────────
-  // Conditions: status=downloading/uploading AND assigned worker has been
+  // Conditions: status=downloading/converting/uploading AND assigned worker has been
   // offline for > STUCK_THRESHOLD_MS AND row hasn't been updated in that time.
   const activeDownloads = await db
     .select()
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
     .where(
       and(
         eq(fileDownloads.workspaceId, workspaceId),
-        inArray(fileDownloads.status, ["downloading", "uploading"]),
+        inArray(fileDownloads.status, ["downloading", "converting", "uploading"]),
       )
     );
 
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
     .where(
       and(
         eq(fileDownloads.workspaceId, workspaceId),
-        inArray(fileDownloads.status, ["downloading", "uploading"]),
+        inArray(fileDownloads.status, ["downloading", "converting", "uploading"]),
       )
     );
 
@@ -163,6 +163,23 @@ export async function POST(req: NextRequest) {
       const worker = onlineWorkerMap.get(workerId);
       if (!worker || !worker.tunnelUrl) continue;
 
+      // Conversion is only supported when the worker uploads to MEGA. The
+      // create action already enforces this, but worker storage can change
+      // after the row was created. Fail loudly instead of uploading a file
+      // with a format the user did not ask for.
+      if (download.outputFormat && worker.downloadLocation !== "mega") {
+        await db
+          .update(fileDownloads)
+          .set({
+            status: "failed",
+            errorMessage:
+              "Video conversion requires a MEGA worker. Pick a MEGA worker and retry.",
+            updatedAt: new Date(),
+          })
+          .where(eq(fileDownloads.id, download.id));
+        continue;
+      }
+
       let sessionToken = worker.sessionToken;
       if (isSessionTokenExpired(worker.sessionTokenExpiry)) {
         try {
@@ -195,6 +212,7 @@ export async function POST(req: NextRequest) {
           location:            download.location,
           downloadType:        download.downloadType,
           selectedFileIndices: download.selectedFileIndices,
+          outputFormat:        download.outputFormat,
           workerId,
         },
         destination:   "worker",

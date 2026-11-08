@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatDate, formatFileSize, getStatusClass } from "./utils";
+import { isConversionOutput, outputFormatLabel } from "@/app/lib/outputFormat";
 import { LocationLabel } from "./LocationLabel";
 import type { DownloadDetailsProps } from "./types";
 
@@ -158,6 +159,9 @@ export function DownloadDetails({
                 <LocationLabel location={download.location} />
               </span>
             </Row>
+            {isConversionOutput(download.outputFormat) && (
+              <Row label="Output Format" value={outputFormatLabel(download.outputFormat)} />
+            )}
             <Row label="Created" value={formatDate(download.createdAt)} />
             <Row label="Updated" value={formatDate(download.updatedAt)} />
             <Row label="Location Path" value={download.locationPath || "-"} span={2} truncate />

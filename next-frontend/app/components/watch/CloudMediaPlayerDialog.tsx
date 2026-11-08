@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { canRemuxMp4, hasNativeAudioTrackSelection, isIsoBmffContainer } from "@/app/lib/media";
 import { downloadCloudFileToDisk } from "@/app/lib/workerConnection";
 import { downloadCloudFileToBlob, type CloudBlobDownload } from "@/app/lib/cloudMedia";
 import {
@@ -17,8 +18,9 @@ import {
   unregisterWatchStream,
 } from "@/app/lib/cloudStream";
 import type { WatchItemDto } from "@/app/lib/watchTypes";
+import type { WorkerPlaybackUrls } from "@/app/lib/workerConnection";
 import { MediaPlayer } from "./player/MediaPlayer";
-import type { PlaybackSource, PlayerStatus } from "./player/types";
+import type { PlaybackSource, PlayerStatus, SourceKind } from "./player/types";
 import type { WatchFile } from "./types";
 
 interface Props {
@@ -34,6 +36,20 @@ const BLOB_FALLBACK_WARN_BYTES = 2 * 1024 * 1024 * 1024;
 
 function providerLabel(provider: string): string {
   return provider === "mega" ? "MEGA" : provider.toUpperCase();
+}
+
+/**
+ * Cloud conversions keep every audio track in one progressive MP4. Browsers
+ * without `HTMLMediaElement.audioTracks` (Chrome/Edge/Firefox) can only switch
+ * those tracks by remuxing the file into MediaSource buffers.
+ */
+function cloudSourceKind(item: WatchItemDto): SourceKind {
+  const multipleAudio = (item.audioTracks?.length ?? 0) > 1;
+  if (!multipleAudio) return "direct";
+  if (hasNativeAudioTrackSelection()) return "direct";
+  // mp4box only understands ISO-BMFF; other containers keep the native path.
+  if (!isIsoBmffContainer(item.name)) return "direct";
+  return canRemuxMp4() ? "remux" : "direct";
 }
 
 /**
@@ -63,10 +79,53 @@ export function CloudMediaPlayerDialog({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [streamWorkerReady, setStreamWorkerReady] = useState(false);
 
   const blobControlRef = useRef<CloudBlobDownload | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const activeItemIdRef = useRef("");
+
+  // Bitmap subtitles cannot be fetched as WebVTT, so they stay in the menu as
+  // unsupported entries. Text tracks are only useful when the worker reported a
+  // sidecar URL; hide the rest instead of letting the player request a track
+  // the service worker cannot serve.
+  const playableSubtitleTracks = useMemo(
+    () =>
+      (item?.subtitleTracks ?? []).filter(
+        (track) => track.bitmap || Boolean(track.url),
+      ),
+    [item],
+  );
+
+  // Cloud subtitles are served by the same service worker as the video. The
+  // player fetches `<base>/<trackIndex>.vtt`; the worker maps that back to the
+  // sidecar's MEGA share URL. Sidecars are independent of the video delivery
+  // path, so this also works during the blob fallback when the worker is
+  // still registered.
+  const cloudSubtitleUrls = useMemo<WorkerPlaybackUrls | null>(() => {
+    if (!item) return null;
+    if (!playableSubtitleTracks.some((track) => !track.bitmap)) return null;
+    const base = cloudStreamUrl(item.id);
+    return {
+      directUrl: "",
+      progressiveUrl: "",
+      hlsUrl: base,
+      subtitlesBaseUrl: `${base}/subs`,
+      thumbnailUrlBase: "",
+      mediaQuery: "",
+    };
+  }, [item, playableSubtitleTracks]);
+
+  // Keep the stream-worker registration alive across stream → blob fallback.
+  // The registration also serves subtitle sidecars, so unregistering it when
+  // the video path changes makes every subtitle request 404.
+  useEffect(() => {
+    setStreamWorkerReady(false);
+    if (!itemId) return;
+    return () => {
+      unregisterWatchStream(itemId);
+    };
+  }, [itemId]);
 
   // Resolve a playback source for the current item / mode.
   useEffect(() => {
@@ -116,6 +175,7 @@ export function CloudMediaPlayerDialog({
         const controlled = await ensureWatchStreamWorker();
         if (cancelled) return;
         if (!controlled) {
+          setStreamWorkerReady(false);
           setMode("blob");
           return;
         }
@@ -127,9 +187,11 @@ export function CloudMediaPlayerDialog({
           return;
         }
         if (!registered) {
+          setStreamWorkerReady(false);
           setMode("blob");
           return;
         }
+        setStreamWorkerReady(true);
 
         const probe = await probeWatchStream(item.id);
         if (cancelled) return;
@@ -160,9 +222,19 @@ export function CloudMediaPlayerDialog({
 
         setProgress(1);
         setStatus("loading");
-        setSource({ kind: "direct", url: cloudStreamUrl(item.id) });
+        setSource({ kind: cloudSourceKind(item), url: cloudStreamUrl(item.id) });
         return;
       }
+
+      // Blob playback does not need the worker, but subtitle sidecars do.
+      // Register in the background so the subtitle menu stays usable even when
+      // the video path fell back to a local object URL.
+      void (async () => {
+        const controlled = await ensureWatchStreamWorker();
+        if (!controlled || cancelled) return;
+        const registered = await registerWatchStream(item);
+        if (registered && !cancelled) setStreamWorkerReady(true);
+      })();
 
       // Blob fallback buffers the entire decrypted file in memory.
       if ((item.fileSize ?? 0) > BLOB_FALLBACK_WARN_BYTES) {
@@ -204,7 +276,7 @@ export function CloudMediaPlayerDialog({
         blobUrlRef.current = url;
         setProgress(1);
         setStatus("loading");
-        setSource({ kind: "direct", url });
+        setSource({ kind: cloudSourceKind(item), url });
       } catch (error: unknown) {
         if (cancelled) return;
         const caught = error as { name?: string; message?: string };
@@ -218,7 +290,6 @@ export function CloudMediaPlayerDialog({
 
     return () => {
       cancelled = true;
-      if (mode === "stream") unregisterWatchStream(item.id);
       cleanupBlob();
     };
   }, [itemId, mode, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -317,7 +388,7 @@ export function CloudMediaPlayerDialog({
             workerName={`${providerLabel(item.provider)} Cloud`}
             file={watchFile}
             source={source}
-            urls={null}
+            urls={streamWorkerReady ? cloudSubtitleUrls : null}
             status={status}
             progress={progress}
             speed={mode === "blob" ? null : speed}
@@ -331,8 +402,8 @@ export function CloudMediaPlayerDialog({
             downloading={downloading}
             downloadError={downloadError}
             onDismissDownloadError={() => setDownloadError(null)}
-            audioTracks={[]}
-            subtitleTracks={[]}
+            audioTracks={item.audioTracks ?? []}
+            subtitleTracks={streamWorkerReady ? playableSubtitleTracks : []}
             chapters={[]}
             onDownload={() => void handleDownload()}
             onClose={onClose}

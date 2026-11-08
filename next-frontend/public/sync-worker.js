@@ -742,6 +742,7 @@ function runDispatcher() {
             fileName:     download.fileName || "download",
             downloadType: download.downloadType || "http",
             fileIndices:  indices,
+            outputFormat: download.outputFormat || null,
           }),
 }).then(function(r) {
             if (r.ok) {

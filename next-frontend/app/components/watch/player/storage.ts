@@ -1,5 +1,36 @@
 import { DEFAULT_SUBTITLE_STYLE, type SubtitleStyle } from "./types";
 
+/**
+ * How far ahead the player should keep data buffered.
+ * `"auto"` targets 1.5 minutes; the numeric choices are seconds.
+ */
+export type PreBufferMode = "auto" | 30 | 60 | 120;
+
+export interface PreBufferOption {
+  value: PreBufferMode;
+  label: string;
+  seconds: number;
+}
+
+export const PRE_BUFFER_OPTIONS: PreBufferOption[] = [
+  { value: "auto", label: "Auto", seconds: 90 },
+  { value: 30, label: "30 s", seconds: 30 },
+  { value: 60, label: "1 min", seconds: 60 },
+  { value: 120, label: "2 min", seconds: 120 },
+];
+
+export const DEFAULT_PRE_BUFFER: PreBufferMode = "auto";
+
+export function resolvePreBufferSeconds(mode: PreBufferMode): number {
+  return (
+    PRE_BUFFER_OPTIONS.find((option) => option.value === mode)?.seconds ?? 90
+  );
+}
+
+export function isPreBufferMode(value: unknown): value is PreBufferMode {
+  return PRE_BUFFER_OPTIONS.some((option) => option.value === value);
+}
+
 export interface PlayerPrefs {
   volume: number;
   muted: boolean;
@@ -9,6 +40,8 @@ export interface PlayerPrefs {
   controlBackgroundOpacity: number;
   /** Pausing with the spacebar leaves the video surface free of overlays. */
   hideControlsOnSpacebarPause: boolean;
+  /** Read-ahead target for cloud (MEGA) streaming and remux playback. */
+  preBuffer: PreBufferMode;
 }
 
 export const DEFAULT_PLAYER_PREFS: PlayerPrefs = {
@@ -19,6 +52,7 @@ export const DEFAULT_PLAYER_PREFS: PlayerPrefs = {
   autoplayNext: false,
   controlBackgroundOpacity: 1,
   hideControlsOnSpacebarPause: true,
+  preBuffer: DEFAULT_PRE_BUFFER,
 };
 
 const PREFS_KEY = "streamlift:player:prefs";
@@ -77,6 +111,9 @@ export function loadPlayerPrefs(): PlayerPrefs {
       typeof stored.hideControlsOnSpacebarPause === "boolean"
         ? stored.hideControlsOnSpacebarPause
         : DEFAULT_PLAYER_PREFS.hideControlsOnSpacebarPause,
+    preBuffer: isPreBufferMode(stored.preBuffer)
+      ? stored.preBuffer
+      : DEFAULT_PLAYER_PREFS.preBuffer,
   };
 }
 

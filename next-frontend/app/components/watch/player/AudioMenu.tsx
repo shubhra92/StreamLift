@@ -18,6 +18,8 @@ interface Props {
   onSelect: (id: number) => void;
   /** True when the current delivery path can switch without a reload. */
   switchable: boolean;
+  /** True while a newly selected track's buffer is being refilled. */
+  switching?: boolean;
 }
 
 export function AudioMenu({
@@ -28,6 +30,7 @@ export function AudioMenu({
   selectedId,
   onSelect,
   switchable,
+  switching = false,
 }: Props) {
   return (
     <PlayerMenuButton
@@ -56,7 +59,7 @@ export function AudioMenu({
             key={track.id}
             title={track.label}
             subtitle={details}
-            disabled={options.length > 1 && !switchable}
+            disabled={switching || (options.length > 1 && !switchable)}
             selected={selectedId === track.id}
             onClick={() => onSelect(track.id)}
           />
@@ -66,12 +69,19 @@ export function AudioMenu({
       {options.length === 1 && (
         <MenuNote>This file has a single audio track.</MenuNote>
       )}
+      {switching && (
+        <>
+          <MenuDivider />
+          <MenuNote>Switching audio track…</MenuNote>
+        </>
+      )}
       {options.length > 1 && !switchable && (
         <>
           <MenuDivider />
           <MenuNote>
-            This browser cannot switch audio tracks for this delivery path without
-            reloading the file.
+            This browser cannot switch audio tracks for this file. Try Safari,
+            or download the file and open it in a player with audio track
+            selection.
           </MenuNote>
         </>
       )}

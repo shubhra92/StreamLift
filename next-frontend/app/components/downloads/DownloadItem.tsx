@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getFileExtension, isNativePlayable } from "@/app/lib/media";
-import { formatDate, formatFileSize, getStatusClass, getStatusVariant, getTypeClass, getTypeLabel } from "./utils";
+import { formatDate, formatFileSize, getStatusClass, getStatusVariant, getTypeClass, getTypeLabel, isActiveDownloadStatus } from "./utils";
 
 const NATIVE_CLOUD_MIME_TYPES = new Set([
   "video/mp4",
@@ -60,7 +60,7 @@ export function DownloadItem({
   onToggleChecked,
 }: DownloadItemProps) {
   const canEdit = download.status === "pending";
-  const canDelete = download.status !== "downloading" && !isDownloading;
+  const canDelete = !isActiveDownloadStatus(download.status) && !isDownloading;
   const canSelect = canDelete;
   const canDownload = download.status === "completed" && workerFiles.length > 0 && !!onDownloadWorkerFile;
   const isCloudUpload = download.status === "completed" && !!download.cloudFileHandle && workerFiles.length === 0;

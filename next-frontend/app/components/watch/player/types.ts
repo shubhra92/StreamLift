@@ -6,7 +6,7 @@ import type {
 
 export type PlayerStatus = "connecting" | "preparing" | "loading" | "ready" | "error";
 
-export type SourceKind = "direct" | "progressive" | "hls";
+export type SourceKind = "direct" | "progressive" | "hls" | "remux";
 
 export interface PlaybackSource {
   kind: SourceKind;

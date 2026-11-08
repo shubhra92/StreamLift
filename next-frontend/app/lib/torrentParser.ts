@@ -126,7 +126,12 @@ async function sha1Hex(buf: Uint8Array): Promise<string> {
 
 function detectFileType(name: string): string {
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  if (["mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v"].includes(ext)) return "video";
+  if (
+    [
+      "mp4", "m4v", "webm", "mkv", "mov", "avi", "wmv", "flv",
+      "ts", "m2ts", "mpg", "mpeg", "3gp", "ogv", "vob",
+    ].includes(ext)
+  ) return "video";
   if (["mp3", "flac", "aac", "ogg", "wav", "m4a", "wma"].includes(ext)) return "audio";
   if (["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "tiff"].includes(ext)) return "image";
   if (["pdf", "doc", "docx", "txt", "epub", "mobi"].includes(ext)) return "document";

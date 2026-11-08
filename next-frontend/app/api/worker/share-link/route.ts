@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Invalid JSON" }, { status: 400 });
   }
 
-  const { workerId, authToken, downloadId, cloudShareUrl } = body ?? {};
+  const { workerId, authToken, downloadId, cloudShareUrl, subtitleTracks } = body ?? {};
 
   if (!workerId || !authToken) {
     return NextResponse.json({ success: false, message: "Missing credentials" }, { status: 401 });
@@ -50,7 +50,11 @@ export async function POST(req: NextRequest) {
 
   await db
     .update(fileDownloads)
-    .set({ cloudShareUrl, updatedAt: new Date() })
+    .set({
+      cloudShareUrl,
+      ...(Array.isArray(subtitleTracks) ? { subtitleTracks } : {}),
+      updatedAt: new Date(),
+    })
     .where(eq(fileDownloads.id, downloadId));
 
   return NextResponse.json({ success: true });

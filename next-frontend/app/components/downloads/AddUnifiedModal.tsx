@@ -7,6 +7,7 @@ import { Download, Magnet, Video } from "lucide-react";
 import { HttpDownloadForm } from "./HttpDownloadForm";
 import { TorrentDownloadForm } from "../torrents/TorrentDownloadForm";
 import { HlsDownloadForm } from "./HlsDownloadForm";
+import type { WorkerOption } from "./LocationSelect";
 import type { SelectedFilesMeta } from "../torrents/AddTorrentModal";
 
 type Tab = "http" | "torrent" | "hls";
@@ -19,13 +20,15 @@ export interface AddUnifiedModalProps {
     location: string,
     fileName?: string,
     fileSize?: number | null,
-    fileType?: string | null
+    fileType?: string | null,
+    outputFormat?: string | null
   ) => Promise<void>;
   onAddTorrent: (
     magnetLink: string,
     location: string,
     fileIndices: number[],
-    meta: SelectedFilesMeta
+    meta: SelectedFilesMeta,
+    outputFormat?: string | null
   ) => Promise<void>;
   onAddHls: (
     sourceUrl: string,
@@ -35,7 +38,7 @@ export interface AddUnifiedModalProps {
     fileType?: string | null
   ) => Promise<void>;
   loading: boolean;
-  workers?: { id: string; name: string; online: boolean }[];
+  workers?: WorkerOption[];
 }
 
 export function AddUnifiedModal({

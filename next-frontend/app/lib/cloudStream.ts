@@ -2,7 +2,7 @@
 
 import type { WatchItemDto } from "./watchTypes";
 
-const SERVICE_WORKER_PATH = "/mega-stream-sw.js?v=2";
+const SERVICE_WORKER_PATH = "/mega-stream-sw.js?v=6";
 const STREAM_PREFIX = "/__mega-stream";
 
 let registrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
@@ -14,6 +14,42 @@ export function cloudStreamUrl(id: string): string {
 
 export function isCloudStreamUrl(url: string): boolean {
   return url.startsWith(`${STREAM_PREFIX}/`);
+}
+
+/** Extract the Watch item id from a `/__mega-stream/<id>` URL. */
+export function watchStreamIdFromUrl(url: string): string | null {
+  if (!url.startsWith(`${STREAM_PREFIX}/`)) return null;
+  const [rawId] = url.slice(STREAM_PREFIX.length + 1).split("/");
+  if (!rawId) return null;
+  try {
+    return decodeURIComponent(rawId);
+  } catch {
+    return rawId;
+  }
+}
+
+/**
+ * Tell the service worker how far ahead to prefetch. The worker converts this
+ * to bytes using the media bitrate (file size ÷ duration) once the player
+ * reports it, so small and large files both get a time-based buffer.
+ */
+export function setWatchStreamPreBuffer(id: string, seconds: number): void {
+  if (!id || !Number.isFinite(seconds) || seconds <= 0) return;
+  navigator.serviceWorker?.controller?.postMessage({
+    type: "set-stream-prebuffer",
+    id,
+    seconds,
+  });
+}
+
+/** Report the media duration so the worker can derive the file's bitrate. */
+export function setWatchStreamDuration(id: string, duration: number): void {
+  if (!id || !Number.isFinite(duration) || duration <= 0) return;
+  navigator.serviceWorker?.controller?.postMessage({
+    type: "set-stream-duration",
+    id,
+    duration,
+  });
 }
 
 /**
@@ -44,7 +80,7 @@ export async function ensureWatchStreamWorker(): Promise<boolean> {
     return false;
   }
 
-  if (navigator.serviceWorker.controller?.scriptURL.includes("v=2")) return true;
+  if (navigator.serviceWorker.controller?.scriptURL.includes("v=6")) return true;
 
   await new Promise<void>((resolve) => {
     let settled = false;
@@ -58,18 +94,41 @@ export async function ensureWatchStreamWorker(): Promise<boolean> {
     window.setTimeout(finish, 3_000);
   });
 
-  return Boolean(navigator.serviceWorker.controller);
+  // A stale v2 worker may still be in control after the wait. Reporting it as
+  // ready would send registrations to a worker that cannot serve subtitles, so
+  // only accept the current worker version.
+  return Boolean(navigator.serviceWorker.controller?.scriptURL.includes("v=6"));
 }
 
 /** Hand the share URL/metadata to the service worker for one Watch item. */
 export async function registerWatchStream(
   item: Pick<
     WatchItemDto,
-    "id" | "provider" | "playbackMode" | "sourceUrl" | "name" | "fileSize" | "mimeType"
+    | "id"
+    | "provider"
+    | "playbackMode"
+    | "sourceUrl"
+    | "name"
+    | "fileSize"
+    | "mimeType"
+    | "subtitleTracks"
   >,
 ): Promise<boolean> {
   const controller = navigator.serviceWorker?.controller;
   if (!controller) return false;
+
+  const subtitles = (item.subtitleTracks ?? [])
+    .filter((track) => Boolean(track.url) && !track.bitmap)
+    .map((track) => ({
+      index: track.index,
+      url: track.url,
+      name: track.title || track.language || `Subtitle ${track.index + 1}`,
+      size: track.size ?? 0,
+      language: track.language,
+      title: track.title,
+      default: track.default,
+      forced: track.forced,
+    }));
 
   return new Promise<boolean>((resolve) => {
     const channel = new MessageChannel();
@@ -91,6 +150,7 @@ export async function registerWatchStream(
         name: item.name,
         size: item.fileSize ?? 0,
         mimeType: item.mimeType ?? "",
+        subtitles,
       },
       [channel.port2],
     );

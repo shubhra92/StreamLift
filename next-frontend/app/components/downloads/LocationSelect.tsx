@@ -10,6 +10,8 @@ export interface WorkerOption {
   id: string;
   name: string;
   online: boolean;
+  /** "mega" workers can also convert video before upload. */
+  downloadLocation?: string | null;
 }
 
 /** Human-readable label for a stored location value (shared by pickers + read-only badges). */

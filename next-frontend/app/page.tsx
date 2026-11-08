@@ -39,6 +39,7 @@ import {
   PartCountDialog,
   BulkDeleteDialog,
 } from "./components/downloads"; //need go deep
+import { isActiveDownloadStatus } from "./components/downloads/utils";
 import type { SelectedFilesMeta } from "./components/torrents/AddTorrentModal";
 
 function isWorkerLocation(location: string | null | undefined): boolean {
@@ -135,7 +136,7 @@ export default function Home() {
       // Clear tracking if the current download is in a terminal state
       if (downloadingFileIdRef.current) {
         const tracked = data.find((f) => f.id === downloadingFileIdRef.current);
-        const isActive = tracked && (tracked.status === "downloading" || tracked.status === "uploading" || tracked.status === "pending");
+        const isActive = tracked && (isActiveDownloadStatus(tracked.status) || tracked.status === "pending");
         if (isActive) return; // still active — nothing to do
         downloadingFileIdRef.current = null;
         setDownloadingFileId(null);
@@ -147,7 +148,7 @@ export default function Home() {
       //   2. Pending rows that have been dispatched (workerId set = worker accepted it)
       // Do NOT show for pending rows with no workerId (not dispatched yet)
       const downloading = data.find(
-        (f) => f.status === "downloading" || f.status === "uploading"
+        (f) => isActiveDownloadStatus(f.status)
       );
       const dispatchedPending = data.find(
         (f) => f.status === "pending" && f.workerId !== null
@@ -312,11 +313,12 @@ export default function Home() {
     location: string,
     fileName?: string,
     fileSize?: number | null,
-    fileType?: string | null
+    fileType?: string | null,
+    outputFormat?: string | null
   ) => {
     setLoading(true);
     try {
-      await createDownload(sourceUrl, location, fileName, fileSize, fileType, "http");
+      await createDownload(sourceUrl, location, fileName, fileSize, fileType, "http", outputFormat);
       setIsModalOpen(false);
       syncNow();
     } catch (err: any) {
@@ -349,11 +351,12 @@ export default function Home() {
     magnetLink: string,
     location: string,
     fileIndices: number[],
-    meta: SelectedFilesMeta
+    meta: SelectedFilesMeta,
+    outputFormat?: string | null
   ) => {
     setLoading(true);
     try {
-      const result = await createTorrentDownload(magnetLink, location, fileIndices, meta);
+      const result = await createTorrentDownload(magnetLink, location, fileIndices, meta, outputFormat);
       if (!result.success) {
         alert(result.message ?? "Failed to create download");
         return;
@@ -443,7 +446,7 @@ export default function Home() {
       .filter(
         (d) =>
           checkedIds.has(d.id) &&
-          d.status !== "downloading" &&
+          !isActiveDownloadStatus(d.status) &&
           d.id !== downloadingFileIdRef.current
       )
       .map((d) => d.id);
@@ -505,7 +508,7 @@ export default function Home() {
   const checkedCount = downloads.filter(
     (d) =>
       checkedIds.has(d.id) &&
-      d.status !== "downloading" &&
+      !isActiveDownloadStatus(d.status) &&
       d.id !== downloadingFileId
   ).length;
 

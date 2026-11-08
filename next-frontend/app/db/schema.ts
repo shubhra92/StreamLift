@@ -6,6 +6,7 @@ import {
   boolean,
   uuid,
   bigint,
+  jsonb,
   unique,
   uniqueIndex,
   index,
@@ -153,6 +154,9 @@ export const fileDownloads = pgTable('file_downloads', {
   errorMessage: text('error_message'),
   downloadType: text('download_type').default('http'), // 'http' or 'torrent'
   selectedFileIndices: text('selected_file_indices'), // JSON array of selected file indices for torrents
+  outputFormat: text('output_format'), // null/'original' | 'mp4-1080' | 'mp4-720' | 'mp4-native' (MEGA workers only)
+  audioTracks: jsonb('audio_tracks'),        // Preserved audio tracks reported by the worker
+  subtitleTracks: jsonb('subtitle_tracks'),  // Text subtitle sidecars + bitmap tracks reported by the worker
   cloudFileHandle: text('cloud_file_handle'), // Provider node handle for the uploaded file (used for share links)
   cloudShareUrl: text('cloud_share_url'),    // Provider share link URL (created on demand)
   createdAt: timestamp('created_at').defaultNow(),
@@ -184,6 +188,8 @@ export const watchItems = pgTable('watch_items', {
   mimeType: text('mime_type'),
   sourceUrl: text('source_url').notNull(),
   playbackMode: text('playback_mode').notNull().default('mega-share'),
+  audioTracks: jsonb('audio_tracks'),        // Preserved audio tracks (Cloud Watch menu)
+  subtitleTracks: jsonb('subtitle_tracks'),  // Selectable WebVTT sidecars + bitmap tracks
   sourceDownloadId: uuid('source_download_id'), // no FK — survives download deletion
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),

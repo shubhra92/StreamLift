@@ -4,9 +4,13 @@ import { db, fileDownloads } from "../db";
 import { desc, eq, and, inArray } from "drizzle-orm";
 import { workers } from "../db/schema";
 import { getWorkspaceId } from "../lib/getWorkspaceId";
+import { normalizeOutputFormat, type StoredOutputFormat } from "../lib/outputFormat";
 import type { FileDownload } from "../db/schema";
 
 const ONLINE_THRESHOLD_MS = 20_000; // 20 seconds
+
+/** Statuses where the worker still owns the file and deleting the row is unsafe. */
+const ACTIVE_STATUSES = new Set(["downloading", "uploading", "converting"]);
 
 /** Resolve which workerId to assign based on the location string.
  *  Uses DB last_heartbeat for online check — no in-memory store. */
@@ -46,6 +50,31 @@ async function resolveWorkerAssignment(
   return { workerId: null };
 }
 
+/**
+ * Video conversion is only supported on a specific worker whose storage is
+ * MEGA. Local workers serve the original file directly and the server/cloud
+ * destinations never run on a worker.
+ */
+async function validateOutputFormat(
+  location: string,
+  workerId: string | null,
+  workspaceId: string,
+  format: StoredOutputFormat | null,
+): Promise<void> {
+  if (!format) return;
+  if (!location.startsWith("worker-") || !workerId) {
+    throw new Error("Choose a specific MEGA worker to convert video.");
+  }
+  const [worker] = await db
+    .select()
+    .from(workers)
+    .where(and(eq(workers.id, workerId), eq(workers.workspaceId, workspaceId)))
+    .limit(1);
+  if (!worker || worker.downloadLocation !== "mega") {
+    throw new Error("Video conversion is only available on MEGA workers.");
+  }
+}
+
 export async function createDownload(
   sourceUrl: string,
   location: string,
@@ -53,6 +82,7 @@ export async function createDownload(
   fileSize?: number | null,
   fileType?: string | null,
   downloadType: "http" | "hls" = "http",
+  outputFormat?: string | null,
 ) {
   const workspaceId = await getWorkspaceId();
   if (!workspaceId) throw new Error("Unauthorized");
@@ -64,6 +94,12 @@ export async function createDownload(
       throw new Error("HLS downloads must be assigned to a worker.");
     }
   }
+
+  const format = normalizeOutputFormat(outputFormat);
+  if (format && downloadType === "hls") {
+    throw new Error("HLS downloads cannot be converted to a stored video format.");
+  }
+  await validateOutputFormat(location, workerId, workspaceId, format);
 
   const dt = downloadType === "hls" ? "hls" : "http";
 
@@ -77,6 +113,7 @@ export async function createDownload(
     downloadType: dt,
     ...(fileSize != null && { fileSize }),
     ...(fileType   && { fileType }),
+    ...(format      && { outputFormat: format }),
   }).returning();
 
   return data;
@@ -201,8 +238,8 @@ export async function deleteDownload(id: string) {
     .where(and(eq(fileDownloads.id, id), eq(fileDownloads.workspaceId, workspaceId)));
 
   if (!existing) return { success: false, message: "Download not found" };
-  if (existing.status === "downloading") {
-    return { success: false, message: "Cannot delete a downloading file" };
+  if (ACTIVE_STATUSES.has(existing.status ?? "")) {
+    return { success: false, message: "Cannot delete a download in progress" };
   }
 
   await db.delete(fileDownloads).where(eq(fileDownloads.id, id));
@@ -257,8 +294,8 @@ export async function deleteDownloads(ids: string[]): Promise<BulkDeleteResult> 
       const row = byId.get(id);
       if (!row) {
         failed.push({ id, message: "Download not found" });
-      } else if (row.status === "downloading") {
-        failed.push({ id, message: "Cannot delete a downloading file" });
+      } else if (ACTIVE_STATUSES.has(row.status ?? "")) {
+        failed.push({ id, message: "Cannot delete a download in progress" });
       } else {
         deletableIds.push(id);
       }
@@ -312,6 +349,13 @@ export async function updateDownload(id: string, data: Partial<Omit<FileDownload
     data = { status: "pending" };
   } else if (existing.status !== "pending") {
     return { success: false, message: "Cannot edit a download that is no longer pending" };
+  }
+
+  // Conversion is tied to the worker that was selected at creation time.
+  // Moving the row to a server/cloud destination drops that request rather
+  // than leaving a setting the dispatcher would have to fail on.
+  if (data.location && data.location !== existing.location && existing.outputFormat) {
+    data = { ...data, outputFormat: null };
   }
 
   const [updated] = await db

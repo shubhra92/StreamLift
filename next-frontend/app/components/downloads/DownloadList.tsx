@@ -12,6 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { DownloadItem } from "./DownloadItem";
+import { isActiveDownloadStatus } from "./utils";
 import type { DownloadListProps } from "./types";
 
 export function DownloadList({
@@ -45,7 +46,7 @@ export function DownloadList({
 }: DownloadListProps) {
   // A row can be batch-selected with the same rule that gates deletion.
   const selectableIds = downloads
-    .filter((d) => d.status !== "downloading" && downloadingFileId !== d.id)
+    .filter((d) => !isActiveDownloadStatus(d.status) && downloadingFileId !== d.id)
     .map((d) => d.id);
   const selectableIdSet = new Set(selectableIds);
   const checkedSelectableIds = selectableIds.filter((id) => checkedIds.has(id));

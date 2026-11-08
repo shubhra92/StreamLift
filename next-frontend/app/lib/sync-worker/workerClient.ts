@@ -120,7 +120,12 @@ class WorkerClient {
     // is what gets sent in the 'declare' message — not the stale one.
     try {
       const idbRows = await getAllDownloads(undefined);
-      const hasStale = idbRows.some((r) => r.status === "downloading");
+      const hasStale = idbRows.some(
+        (r) =>
+          r.status === "downloading" ||
+          r.status === "converting" ||
+          r.status === "uploading"
+      );
       if (hasStale) {
         await setCursor("filedownloads_cursor", new Date(0).toISOString());
       }

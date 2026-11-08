@@ -3,8 +3,11 @@
 import { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Button } from "@/components/ui/button";
-import { LocationSelect, locationName, locationDotClass } from "./LocationSelect";
+import { LocationSelect, locationName, locationDotClass, type WorkerOption } from "./LocationSelect";
+import { OutputFormatSelect } from "./OutputFormatSelect";
 import { getWorkerFileInfo } from "@/app/lib/workerConnection";
+import { getMediaKind } from "@/app/lib/media";
+import { normalizeOutputFormat } from "@/app/lib/outputFormat";
 import type { FileInfo } from "./types";
 
 type Step = "url" | "details";
@@ -40,11 +43,12 @@ export interface HttpDownloadFormProps {
     location: string,
     fileName?: string,
     fileSize?: number | null,
-    fileType?: string | null
+    fileType?: string | null,
+    outputFormat?: string | null
   ) => Promise<void>;
   onCancel: () => void;
   loading: boolean;
-  workers?: { id: string; name: string; online: boolean }[];
+  workers?: WorkerOption[];
 }
 
 export function HttpDownloadForm({
@@ -59,6 +63,7 @@ export function HttpDownloadForm({
   const [fetchState, setFetchState] = useState<FetchState>({ status: "idle" });
   const [fileName, setFileName] = useState("");
   const [location, setLocation] = useState(DEFAULT_LOCATION);
+  const [outputFormat, setOutputFormat] = useState("original");
   const urlInputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -76,10 +81,24 @@ export function HttpDownloadForm({
     setFetchState({ status: "idle" });
     setFileName("");
     setLocation(DEFAULT_LOCATION);
+    setOutputFormat("original");
   };
 
   const workerId = location.startsWith("worker-") ? location.slice("worker-".length) : null;
   const worker = workerId ? workers.find((w) => w.id === workerId) : undefined;
+  const fetchedInfoForFormat = fetchState.status === "done" ? fetchState.info : null;
+  const isVideoDownload = Boolean(
+    fetchedInfoForFormat &&
+      (getMediaKind(fetchedInfoForFormat.fileName) === "video" ||
+        getMediaKind(fileName) === "video" ||
+        fetchedInfoForFormat.fileType?.startsWith("video/"))
+  );
+  const canChooseOutputFormat =
+    Boolean(worker?.downloadLocation === "mega") && isVideoDownload;
+
+  useEffect(() => {
+    if (!canChooseOutputFormat) setOutputFormat("original");
+  }, [canChooseOutputFormat]);
 
   const handleNext = async () => {
     const trimmed = url.trim();
@@ -138,7 +157,14 @@ export function HttpDownloadForm({
   const handleCreate = async () => {
     const fetchedInfo = fetchState.status === "done" ? fetchState.info : null;
     if (!fetchedInfo) return;
-    await onSubmit(url.trim(), location, fileName.trim() || fetchedInfo.fileName, fetchedInfo.fileSize, fetchedInfo.fileType);
+    await onSubmit(
+      url.trim(),
+      location,
+      fileName.trim() || fetchedInfo.fileName,
+      fetchedInfo.fileSize,
+      fetchedInfo.fileType,
+      normalizeOutputFormat(outputFormat)
+    );
     reset();
   };
 
@@ -271,6 +297,14 @@ export function HttpDownloadForm({
               <span className="text-sm font-medium">{locationName(location, workers)}</span>
             </div>
           </div>
+
+          {canChooseOutputFormat && (
+            <OutputFormatSelect
+              value={outputFormat}
+              onChange={setOutputFormat}
+              disabled={loading}
+            />
+          )}
 
           <div className="flex flex-col-reverse sm:flex-row gap-3">
             <Button

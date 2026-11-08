@@ -5,10 +5,22 @@ import { db } from "../db";
 import { fileDownloads, watchItems } from "../db/schema";
 import { getWorkspaceId } from "../lib/getWorkspaceId";
 import { getMediaKind, getMediaMime, isNativePlayable } from "../lib/media";
-import type { WatchItemDto } from "../lib/watchTypes";
+import type {
+  WatchAudioTrack,
+  WatchItemDto,
+  WatchSubtitleTrack,
+} from "../lib/watchTypes";
 
 const MEGA_LOAD_TIMEOUT_MS = 8_000;
 const MEGA_USER_AGENT = "StreamLift (+https://streamlift.app)";
+
+function asAudioTracks(value: unknown): WatchAudioTrack[] {
+  return Array.isArray(value) ? (value as WatchAudioTrack[]) : [];
+}
+
+function asSubtitleTracks(value: unknown): WatchSubtitleTrack[] {
+  return Array.isArray(value) ? (value as WatchSubtitleTrack[]) : [];
+}
 
 function toDto(row: typeof watchItems.$inferSelect): WatchItemDto {
   return {
@@ -21,9 +33,32 @@ function toDto(row: typeof watchItems.$inferSelect): WatchItemDto {
     mimeType: row.mimeType,
     sourceUrl: row.sourceUrl,
     playbackMode: row.playbackMode,
+    audioTracks: asAudioTracks(row.audioTracks),
+    subtitleTracks: asSubtitleTracks(row.subtitleTracks),
     sourceDownloadId: row.sourceDownloadId,
     createdAt: row.createdAt ? row.createdAt.toISOString() : null,
   };
+}
+
+/** Refresh an existing Watch item with track metadata from its download. */
+async function refreshTrackMetadata(
+  item: typeof watchItems.$inferSelect,
+  download: typeof fileDownloads.$inferSelect,
+): Promise<typeof watchItems.$inferSelect> {
+  const hasAudio = Array.isArray(download.audioTracks);
+  const hasSubtitles = Array.isArray(download.subtitleTracks);
+  if (!hasAudio && !hasSubtitles) return item;
+
+  const [updated] = await db
+    .update(watchItems)
+    .set({
+      ...(hasAudio ? { audioTracks: download.audioTracks } : {}),
+      ...(hasSubtitles ? { subtitleTracks: download.subtitleTracks } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(watchItems.id, item.id))
+    .returning();
+  return updated ?? item;
 }
 
 /**
@@ -115,7 +150,8 @@ export async function addWatchItem(downloadId: string): Promise<AddWatchItemResu
     .limit(1);
 
   if (existingByDownload) {
-    return { success: true, item: toDto(existingByDownload), alreadyAdded: true };
+    const refreshed = await refreshTrackMetadata(existingByDownload, download);
+    return { success: true, item: toDto(refreshed), alreadyAdded: true };
   }
 
   const provider = "mega";
@@ -134,7 +170,8 @@ export async function addWatchItem(downloadId: string): Promise<AddWatchItemResu
     .limit(1);
 
   if (existingBySource) {
-    return { success: true, item: toDto(existingBySource), alreadyAdded: true };
+    const refreshed = await refreshTrackMetadata(existingBySource, download);
+    return { success: true, item: toDto(refreshed), alreadyAdded: true };
   }
 
   let metadata: { name: string; size: number | null };
@@ -169,6 +206,10 @@ export async function addWatchItem(downloadId: string): Promise<AddWatchItemResu
       mimeType: getMediaMime(metadata.name),
       sourceUrl: download.cloudShareUrl,
       playbackMode,
+      audioTracks: Array.isArray(download.audioTracks) ? download.audioTracks : null,
+      subtitleTracks: Array.isArray(download.subtitleTracks)
+        ? download.subtitleTracks
+        : null,
       sourceDownloadId: download.id,
     })
     .returning();

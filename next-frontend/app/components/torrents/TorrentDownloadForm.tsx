@@ -1,12 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { TorrentFileSelector } from "./TorrentFileSelector";
-import { LocationSelect, locationName, locationDotClass } from "../downloads/LocationSelect";
+import { LocationSelect, locationName, locationDotClass, type WorkerOption } from "../downloads/LocationSelect";
 import { getWorkerTorrentMetadata } from "@/app/lib/workerConnection";
 import { parseTorrentFile } from "@/app/lib/torrentParser";
+import { normalizeOutputFormat } from "@/app/lib/outputFormat";
 import { Upload } from "lucide-react";
 import type { SelectedFilesMeta } from "@/app/components/torrents/AddTorrentModal";
 
@@ -33,11 +34,12 @@ export interface TorrentDownloadFormProps {
     magnetLink: string,
     location: string,
     fileIndices: number[],
-    meta: SelectedFilesMeta
+    meta: SelectedFilesMeta,
+    outputFormat?: string | null
   ) => Promise<void>;
   onCancel: () => void;
   loading: boolean;
-  workers?: { id: string; name: string; online: boolean }[];
+  workers?: WorkerOption[];
 }
 
 export function TorrentDownloadForm({
@@ -53,6 +55,7 @@ export function TorrentDownloadForm({
   const [magnetLink, setMagnetLink] = useState("");
   const [fileNameOverride, setFileNameOverride] = useState("");
   const [location, setLocation] = useState(defaultLocation);
+  const [outputFormat, setOutputFormat] = useState("original");
   const [metadata, setMetadata] = useState<TorrentMetadata | null>(null);
   const [fetchingMetadata, setFetchingMetadata] = useState(false);
   const [parsingFile, setParsingFile] = useState(false);
@@ -61,6 +64,10 @@ export function TorrentDownloadForm({
 
   const workerId = location.startsWith("worker-") ? location.slice("worker-".length) : null;
   const worker = workerId ? workers.find((w) => w.id === workerId) : undefined;
+
+  useEffect(() => {
+    if (worker?.downloadLocation !== "mega") setOutputFormat("original");
+  }, [worker?.downloadLocation]);
 
   const handleTorrentFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -120,6 +127,7 @@ export function TorrentDownloadForm({
     setFileNameOverride("");
     setFileError("");
     setLocation(defaultLocation);
+    setOutputFormat("original");
     setMetadata(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     onCancel();
@@ -231,6 +239,9 @@ export function TorrentDownloadForm({
               onFileNameOverrideChange={setFileNameOverride}
               locationName={locationName(location, workers)}
               locationDotClass={locationDotClass(location, workers)}
+              allowVideoConversion={worker?.downloadLocation === "mega"}
+              outputFormat={outputFormat}
+              onOutputFormatChange={setOutputFormat}
               onConfirm={(indices, files) => {
                 const totalSize = files.reduce((sum, f) => sum + f.size, 0);
                 const derivedName =
@@ -242,7 +253,13 @@ export function TorrentDownloadForm({
                   fileSize: totalSize,
                   fileType: derivedType,
                 };
-                onSubmit(magnetLink, location, indices, meta);
+                onSubmit(
+                  magnetLink,
+                  location,
+                  indices,
+                  meta,
+                  normalizeOutputFormat(outputFormat)
+                );
                 handleClose();
               }}
               onCancel={() => setStep("input")}

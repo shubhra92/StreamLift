@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { motion } from "motion/react";
 import { Button } from "@/components/ui/button";
+import { OutputFormatSelect } from "../downloads/OutputFormatSelect";
 import { FileVideo, FileAudio, FileImage, FileText, FileArchive, File, Check } from "lucide-react";
 
 interface TorrentFile {
@@ -34,6 +35,10 @@ interface TorrentFileSelectorProps {
   onConfirm: (selectedIndices: number[], selectedFiles: TorrentFile[]) => void;
   onCancel: () => void;
   loading: boolean;
+  /** Show the playback-format picker when a MEGA worker and video files are selected. */
+  allowVideoConversion?: boolean;
+  outputFormat?: string;
+  onOutputFormatChange?: (value: string) => void;
 }
 
 export function TorrentFileSelector({
@@ -45,6 +50,9 @@ export function TorrentFileSelector({
   onConfirm,
   onCancel,
   loading,
+  allowVideoConversion = false,
+  outputFormat = "original",
+  onOutputFormatChange,
 }: TorrentFileSelectorProps) {
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
     // Auto-select the largest file by default
@@ -80,9 +88,13 @@ export function TorrentFileSelector({
     }
   };
 
-  const selectedSize = metadata.files
-    .filter(f => selectedIndices.has(f.index))
-    .reduce((sum, f) => sum + f.size, 0);
+  const selectedFiles = metadata.files.filter((f) => selectedIndices.has(f.index));
+  const hasVideoSelected = selectedFiles.some((f) => f.type === "video");
+  const showOutputFormat = Boolean(
+    allowVideoConversion && hasVideoSelected && onOutputFormatChange
+  );
+
+  const selectedSize = selectedFiles.reduce((sum, f) => sum + f.size, 0);
 
   const formatBytes = (bytes: number) => {
     if (bytes === 0) return '0 Bytes';
@@ -134,6 +146,14 @@ export function TorrentFileSelector({
           MEGA recommended for persistent storage
         </p>
       </div>
+
+      {showOutputFormat && (
+        <OutputFormatSelect
+          value={outputFormat}
+          onChange={onOutputFormatChange!}
+          disabled={loading}
+        />
+      )}
 
       <div className="flex gap-2">
         <Button
@@ -201,8 +221,7 @@ export function TorrentFileSelector({
         </Button>
         <Button
           onClick={() => {
-            const selected = metadata.files.filter(f => selectedIndices.has(f.index));
-            onConfirm(Array.from(selectedIndices), selected);
+            onConfirm(Array.from(selectedIndices), selectedFiles);
           }}
           disabled={loading || selectedIndices.size === 0}
           className="flex-1 bg-blue-600 hover:bg-blue-700 cursor-pointer"

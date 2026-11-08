@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type HlsType from "hls.js";
 import { isFreePinggyPlaybackUrl, getTunnelBypassHeaders } from "@/app/lib/workerConnection";
+import {
+  setWatchStreamDuration,
+  setWatchStreamPreBuffer,
+  watchStreamIdFromUrl,
+} from "@/app/lib/cloudStream";
+import { startMp4Remux, type RemuxSession } from "./mp4Remux";
 import type { PlaybackSource, SourceKind } from "./types";
 
 export interface EngineAudioTrack {
@@ -132,6 +138,10 @@ interface Options {
   fileKey: string;
   /** Variant height to lock onto, or null/undefined to let ABR choose. */
   preferredQualityHeight?: number | null;
+  /** Audio track to select before playback starts (saved/default track). */
+  initialAudioId?: number;
+  /** Seconds of read-ahead to keep buffered for the remux/cloud paths. */
+  bufferAheadSeconds?: number;
   onReady: () => void;
   onSourceError: (kind: SourceKind) => void;
   onPlaybackError: (message: string) => void;
@@ -161,12 +171,14 @@ interface MediaEngine {
   selectedAudio: number | null;
   selectAudio: (id: number) => void;
   switchableAudio: boolean;
+  /** True while a newly selected audio track's buffer is refilling. */
+  switchingAudio: boolean;
   levels: EngineLevel[];
   currentLevel: number;
   autoLevel: boolean;
   selectQuality: (level: number | "auto") => void;
   bandwidthEstimate: number | null;
-  engineLabel: "hls.js" | "native" | "direct" | null;
+  engineLabel: "hls.js" | "native" | "direct" | "mp4box" | null;
   videoBufferAhead: () => number;
   /** Last hls.js error, including non-fatal ones a freeze is made of. */
   lastError: EngineError | null;
@@ -213,11 +225,20 @@ export function useMediaEngine({
   source,
   fileKey,
   preferredQualityHeight,
+  initialAudioId,
+  bufferAheadSeconds,
   onReady,
   onSourceError,
   onPlaybackError,
 }: Options): MediaEngine {
   const hlsRef = useRef<HlsType | null>(null);
+  const remuxRef = useRef<RemuxSession | null>(null);
+  const initialAudioRef = useRef(initialAudioId);
+  initialAudioRef.current = initialAudioId;
+  // Read through a ref so changing the buffer target does not tear down the
+  // active session (the remux pump consults it on every tick).
+  const bufferAheadRef = useRef(bufferAheadSeconds);
+  bufferAheadRef.current = bufferAheadSeconds;
   const onReadyRef = useRef(onReady);
   const onSourceErrorRef = useRef(onSourceError);
   const onPlaybackErrorRef = useRef(onPlaybackError);
@@ -233,6 +254,7 @@ export function useMediaEngine({
 
   const [audioTracks, setAudioTracks] = useState<EngineAudioTrack[]>([]);
   const [selectedAudio, setSelectedAudio] = useState<number | null>(null);
+  const [switchingAudio, setSwitchingAudio] = useState(false);
   const [levels, setLevels] = useState<EngineLevel[]>([]);
   const [currentLevel, setCurrentLevel] = useState(-1);
   const [autoLevel, setAutoLevel] = useState(true);
@@ -259,6 +281,13 @@ export function useMediaEngine({
 
   const selectAudio = useCallback(
     (id: number) => {
+      const remux = remuxRef.current;
+      if (remux) {
+        // The session confirms the switch asynchronously (it has to refill the
+        // audio SourceBuffer), so don't lie about the selection here.
+        remux.selectAudio(id);
+        return;
+      }
       const hls = hlsRef.current;
       if (hls && hls.audioTracks.length > 0) {
         if (id >= 0 && id < hls.audioTracks.length) {
@@ -304,6 +333,9 @@ export function useMediaEngine({
     const media = mediaRef.current;
     if (!media) return false;
 
+    const remux = remuxRef.current;
+    if (remux) return remux.recover();
+
     // Prefer the next HLS fragment boundary: the playlist already tells us
     // exactly where the damaged data ends, so one skip is enough instead of a
     // blind jump that might land inside the same fragment.
@@ -346,6 +378,13 @@ export function useMediaEngine({
     }
   }, [mediaRef]);
 
+  // Keep the service worker's prefetch target in sync with the player setting.
+  useEffect(() => {
+    if (!source || bufferAheadSeconds === undefined) return;
+    const id = watchStreamIdFromUrl(source.url);
+    if (id) setWatchStreamPreBuffer(id, bufferAheadSeconds);
+  }, [source, bufferAheadSeconds]);
+
   useEffect(() => {
     if (!source || !fileKey) return;
     const media = mediaRef.current;
@@ -355,6 +394,7 @@ export function useMediaEngine({
     let nativeHls = false;
     setAudioTracks([]);
     setSelectedAudio(null);
+    setSwitchingAudio(false);
     setLevels([]);
     setCurrentLevel(-1);
     setAutoLevel(true);
@@ -390,10 +430,25 @@ export function useMediaEngine({
       }
     };
 
+    let reportedDuration = false;
+    const reportStreamDuration = () => {
+      if (reportedDuration || disposed) return;
+      const id = watchStreamIdFromUrl(source.url);
+      const duration = media.duration;
+      if (!id || !Number.isFinite(duration) || duration <= 0) return;
+      reportedDuration = true;
+      setWatchStreamDuration(id, duration);
+    };
+
     const onLoadedData = () => {
       if (disposed) return;
       onReadyRef.current();
-      syncNativeTracks();
+      if (!remuxRef.current) syncNativeTracks();
+    };
+
+    const onLoadedMetadata = () => {
+      reportStreamDuration();
+      if (!remuxRef.current) syncNativeTracks();
     };
 
     const syncNativeTracks = () => {
@@ -410,7 +465,8 @@ export function useMediaEngine({
     const onNativeAudioTrackAdded = () => syncNativeTracks();
 
     media.addEventListener("loadeddata", onLoadedData);
-    media.addEventListener("loadedmetadata", syncNativeTracks);
+    media.addEventListener("loadedmetadata", onLoadedMetadata);
+    media.addEventListener("durationchange", reportStreamDuration);
     const nativeList = (
       media as unknown as {
         audioTracks?: EventTarget & ArrayLike<NativeAudioTrackLike>;
@@ -421,6 +477,9 @@ export function useMediaEngine({
 
     const onDirectError = () => {
       if (disposed) return;
+      // The remux session owns element errors and falls back to the native
+      // source itself; a failure after that fallback is a real source error.
+      if (source.kind === "remux" && remuxRef.current) return;
       if (source.kind === "hls") {
         if (nativeHls) {
           onPlaybackErrorRef.current("This file could not be played in this browser.");
@@ -659,7 +718,52 @@ export function useMediaEngine({
 
     resetMedia();
 
-    if (source.kind === "hls") {
+    if (source.kind === "remux") {
+      // Multi-audio progressive MP4 in a browser without native audio track
+      // selection: demux into MediaSource so the audio menu can switch tracks
+      // without reloading the file. Any failure falls back to the native src.
+      setEngineLabel("mp4box");
+      let sessionRef: RemuxSession | null = null;
+      const session = startMp4Remux({
+        media,
+        url: source.url,
+        initialAudioId: initialAudioRef.current,
+        getBufferAheadSeconds: () => bufferAheadRef.current,
+        hooks: {
+          onTracks: (tracks, selected) => {
+            if (disposed) return;
+            setAudioTracks(tracks);
+            setSelectedAudio(selected);
+          },
+          onSelectedAudio: (id) => {
+            if (!disposed) setSelectedAudio(id);
+          },
+          onSwitching: (active) => {
+            if (!disposed) setSwitchingAudio(active);
+          },
+          onUnsupported: () => {
+            if (disposed) return;
+            sessionRef?.destroy();
+            remuxRef.current = null;
+            setEngineLabel("direct");
+            setAudioTracks([]);
+            setSelectedAudio(null);
+            try {
+              media.src = source.url;
+              media.load();
+              void media.play().catch(() => undefined);
+            } catch {
+              /* element may be detached */
+            }
+          },
+          onError: (message) => {
+            if (!disposed) onPlaybackErrorRef.current(message);
+          },
+        },
+      });
+      sessionRef = session;
+      remuxRef.current = session;
+    } else if (source.kind === "hls") {
       void attachHls();
     } else {
       setEngineLabel("direct");
@@ -671,10 +775,13 @@ export function useMediaEngine({
     return () => {
       disposed = true;
       media.removeEventListener("loadeddata", onLoadedData);
-      media.removeEventListener("loadedmetadata", syncNativeTracks);
+      media.removeEventListener("loadedmetadata", onLoadedMetadata);
+      media.removeEventListener("durationchange", reportStreamDuration);
       media.removeEventListener("error", onDirectError);
       nativeList?.removeEventListener?.("addtrack", onNativeAudioTrackAdded);
       nativeList?.removeEventListener?.("removetrack", onNativeAudioTrackAdded);
+      remuxRef.current?.destroy();
+      remuxRef.current = null;
       destroyHls();
       resetMedia();
     };
@@ -687,6 +794,7 @@ export function useMediaEngine({
     selectedAudio,
     selectAudio,
     switchableAudio,
+    switchingAudio,
     levels,
     currentLevel,
     autoLevel,

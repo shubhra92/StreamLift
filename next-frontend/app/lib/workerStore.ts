@@ -23,7 +23,7 @@ export interface WorkerLog {
 export interface WorkerTask {
   downloadId: string;
   fileName:   string;
-  status:     "pending" | "downloading" | "uploading" | "completed" | "failed";
+  status:     "pending" | "downloading" | "converting" | "uploading" | "completed" | "failed";
   progress:   number;   // 0–100
   startedAt:  string;
 }

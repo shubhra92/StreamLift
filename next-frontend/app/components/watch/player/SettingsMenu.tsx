@@ -10,6 +10,7 @@ import {
   RangeRow,
   ToggleRow,
 } from "./Menu";
+import { PRE_BUFFER_OPTIONS, type PreBufferMode } from "./storage";
 
 interface QualityLevel {
   id: number;
@@ -37,6 +38,10 @@ interface Props {
   hideControlsOnSpacebarPause: boolean;
   onHideControlsOnSpacebarPauseChange: (value: boolean) => void;
   showPauseControlsOption: boolean;
+  preBuffer: PreBufferMode;
+  onPreBufferChange: (value: PreBufferMode) => void;
+  /** Cloud streaming paths only: worker files buffer through hls.js instead. */
+  showPreBufferOption: boolean;
   hasNext: boolean;
   statsOpen: boolean;
   onToggleStats: () => void;
@@ -64,6 +69,9 @@ export function SettingsMenu({
   hideControlsOnSpacebarPause,
   onHideControlsOnSpacebarPauseChange,
   showPauseControlsOption,
+  preBuffer,
+  onPreBufferChange,
+  showPreBufferOption,
   hasNext,
   statsOpen,
   onToggleStats,
@@ -97,6 +105,33 @@ export function SettingsMenu({
           </button>
         ))}
       </div>
+
+      {showPreBufferOption && (
+        <>
+          <MenuDivider />
+          <MenuSection>Buffering</MenuSection>
+          <div className="grid grid-cols-4 gap-1 px-1.5 pb-2">
+            {PRE_BUFFER_OPTIONS.map((option) => (
+              <button
+                key={String(option.value)}
+                type="button"
+                onClick={() => onPreBufferChange(option.value)}
+                className={`rounded-md px-1 py-1.5 text-[11px] font-medium transition ${
+                  preBuffer === option.value
+                    ? "bg-blue-500 text-white"
+                    : "bg-white/10 text-white/70 hover:bg-white/15"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <MenuNote>
+            How far ahead the stream is fetched. Auto keeps about 1.5 minutes
+            ready; playback still starts as soon as the first frames arrive.
+          </MenuNote>
+        </>
+      )}
 
       {levels.length > 1 && (
         <>

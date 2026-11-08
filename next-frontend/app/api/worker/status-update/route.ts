@@ -21,7 +21,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Invalid JSON" }, { status: 400 });
   }
 
-  const { workerId, authToken, downloadId, status, errorMessage, locationPath, cloudFileHandle } = body ?? {};
+  const {
+    workerId,
+    authToken,
+    downloadId,
+    status,
+    errorMessage,
+    locationPath,
+    cloudFileHandle,
+    fileName,
+    fileType,
+    fileSize,
+    audioTracks,
+    subtitleTracks,
+  } = body ?? {};
 
   if (!workerId || !authToken) {
     return NextResponse.json({ success: false, message: "Missing credentials" }, { status: 401 });
@@ -31,7 +44,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Missing downloadId or status" }, { status: 400 });
   }
 
-  const validStatuses = ["pending", "downloading", "uploading", "completed", "failed"];
+  const validStatuses = [
+    "pending",
+    "downloading",
+    "converting",
+    "uploading",
+    "completed",
+    "failed",
+  ];
   if (!validStatuses.includes(status)) {
     return NextResponse.json({ success: false, message: `Invalid status: ${status}` }, { status: 400 });
   }
@@ -49,6 +69,17 @@ export async function POST(req: NextRequest) {
       ...(errorMessage ? { errorMessage } : {}),
       ...(typeof locationPath === "string" && locationPath ? { locationPath } : {}),
       ...(typeof cloudFileHandle === "string" && cloudFileHandle ? { cloudFileHandle } : {}),
+      // The worker reports the final name/type/size after an optional
+      // conversion, so the row points at the `.mp4` that now exists on MEGA.
+      ...(typeof fileName === "string" && fileName ? { fileName } : {}),
+      ...(typeof fileType === "string" && fileType ? { fileType } : {}),
+      ...(typeof fileSize === "number" && Number.isFinite(fileSize) && fileSize >= 0
+        ? { fileSize }
+        : {}),
+      // Track metadata reported after conversion. An empty array is a valid
+      // value (video with no audio/subtitles), so only require an array.
+      ...(Array.isArray(audioTracks) ? { audioTracks } : {}),
+      ...(Array.isArray(subtitleTracks) ? { subtitleTracks } : {}),
       updatedAt: new Date(),
     })
     .where(eq(fileDownloads.id, downloadId))

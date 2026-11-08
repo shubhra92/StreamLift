@@ -4,8 +4,10 @@ import { db, fileDownloads, workers } from "../db";
 import { eq, desc, and } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getWorkspaceId } from "../lib/getWorkspaceId";
+import { normalizeOutputFormat } from "../lib/outputFormat";
 
 const ONLINE_THRESHOLD_MS = 20_000;
+const ACTIVE_STATUSES = new Set(["downloading", "uploading", "converting"]);
 
 async function resolveWorkerForTorrent(location: string, workspaceId: string): Promise<string | null> {
   if (location === "all-workers") {
@@ -62,12 +64,34 @@ export async function createTorrentDownload(
   magnetLink: string,
   location: string,
   fileIndices: number[],
-  meta: { fileName: string; fileSize: number; fileType: string }
+  meta: { fileName: string; fileSize: number; fileType: string },
+  outputFormat?: string | null,
 ) {
   try {
     const workspaceId = await getWorkspaceId();
     if (!workspaceId) return { success: false, message: "Unauthorized" };
     const workerId = await resolveWorkerForTorrent(location, workspaceId);
+
+    const format = normalizeOutputFormat(outputFormat);
+    if (format) {
+      if (!location.startsWith("worker-") || !workerId) {
+        return {
+          success: false,
+          message: "Choose a specific MEGA worker to convert video.",
+        };
+      }
+      const [worker] = await db
+        .select()
+        .from(workers)
+        .where(and(eq(workers.id, workerId), eq(workers.workspaceId, workspaceId)))
+        .limit(1);
+      if (!worker || worker.downloadLocation !== "mega") {
+        return {
+          success: false,
+          message: "Video conversion is only available on MEGA workers.",
+        };
+      }
+    }
 
     const [record] = await db.insert(fileDownloads).values({
       workspaceId: workspaceId ?? undefined,
@@ -80,6 +104,7 @@ export async function createTorrentDownload(
       status: "pending",
       downloadType: "torrent",
       selectedFileIndices: fileIndices.length > 0 ? JSON.stringify(fileIndices) : null,
+      ...(format && { outputFormat: format }),
     }).returning();
 
     revalidatePath("/torrents");
@@ -142,7 +167,7 @@ export async function deleteTorrentDownload(id: string) {
       return { success: false, message: "Download not found" };
     }
 
-    if (download.status === "downloading") {
+    if (ACTIVE_STATUSES.has(download.status ?? "")) {
       return { success: false, message: "Cannot delete a download in progress" };
     }
 
@@ -182,7 +207,7 @@ export async function updateTorrentDownload(
 
     // Allow marking as failed from any status
     const isFailed = data.status === "failed";
-    if (!isFailed && download.status === "downloading" && (data.sourceUrl || data.location)) {
+    if (!isFailed && ACTIVE_STATUSES.has(download.status ?? "") && (data.sourceUrl || data.location)) {
       return { success: false, message: "Cannot edit a download in progress" };
     }
 

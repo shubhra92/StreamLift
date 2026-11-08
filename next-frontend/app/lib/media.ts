@@ -128,6 +128,14 @@ export function getFileExtension(name: string): string {
   return base.slice(dot + 1).toLowerCase();
 }
 
+/** Containers mp4box.js can demux (ISO base media file format). */
+const ISO_BMFF_EXTENSIONS = new Set(["mp4", "m4v", "m4a", "mov"]);
+
+/** True when the file is an ISO-BMFF container (mp4box.js can parse it). */
+export function isIsoBmffContainer(name: string): boolean {
+  return ISO_BMFF_EXTENSIONS.has(getFileExtension(name));
+}
+
 /** `"video"`, `"audio"`, or `null` when the file is not media. */
 export function getMediaKind(name: string): MediaKind | null {
   const ext = getFileExtension(name);
@@ -140,6 +148,31 @@ export function getMediaKind(name: string): MediaKind | null {
 export function isNativePlayable(name: string): boolean {
   const ext = getFileExtension(name);
   return NATIVE_VIDEO_EXTENSIONS.has(ext) || NATIVE_AUDIO_EXTENSIONS.has(ext);
+}
+
+/**
+ * True when the media element can enumerate and switch embedded audio tracks
+ * (currently Safari/WebKit). Chrome/Firefox have no such API, so multi-audio
+ * MP4s need the in-browser remux path.
+ */
+export function hasNativeAudioTrackSelection(): boolean {
+  if (typeof window === "undefined" || typeof HTMLMediaElement === "undefined") {
+    return false;
+  }
+  return "audioTracks" in HTMLMediaElement.prototype;
+}
+
+/** True when MediaSource is available for in-browser MP4 remuxing. */
+export function canRemuxMp4(): boolean {
+  if (typeof window === "undefined") return false;
+  const scope = window as unknown as {
+    MediaSource?: unknown;
+    ManagedMediaSource?: unknown;
+  };
+  return (
+    typeof scope.MediaSource === "function" ||
+    typeof scope.ManagedMediaSource === "function"
+  );
 }
 
 export function getMediaMime(name: string): string {

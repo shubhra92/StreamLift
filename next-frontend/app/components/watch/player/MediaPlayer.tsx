@@ -32,6 +32,7 @@ import type {
   WorkerSubtitleTrack,
 } from "@/app/lib/workerConnection";
 import type { WatchFile } from "../types";
+import { isCloudStreamUrl } from "@/app/lib/cloudStream";
 import { AudioMenu } from "./AudioMenu";
 import { ChapterMenu } from "./ChapterMenu";
 import { SettingsMenu } from "./SettingsMenu";
@@ -56,10 +57,12 @@ import {
   loadPlayerPrefs,
   loadQualityPreference,
   loadResume,
+  resolvePreBufferSeconds,
   saveAudioPreference,
   savePlayerPrefs,
   saveQualityPreference,
   saveResume,
+  type PreBufferMode,
 } from "./storage";
 import {
   hexToRgba,
@@ -237,6 +240,7 @@ export function MediaPlayer({
 
   const isVideo = file.kind === "video";
   const fileKey = `${workerId}:${file.downloadId}:${file.index}`;
+  const isCloudSource = Boolean(source && isCloudStreamUrl(source.url));
 
   const [initialPrefs] = useState(loadPlayerPrefs);
   const [volume, setVolume] = useState(initialPrefs.volume);
@@ -250,6 +254,8 @@ export function MediaPlayer({
   const [hideControlsOnSpacebarPause, setHideControlsOnSpacebarPause] = useState(
     initialPrefs.hideControlsOnSpacebarPause,
   );
+  const [preBuffer, setPreBuffer] = useState<PreBufferMode>(initialPrefs.preBuffer);
+  const preBufferSeconds = resolvePreBufferSeconds(preBuffer);
   // Quality is remembered per worker, as a height (1080) rather than a
   // level index, so every file from that worker can reuse it.
   const [preferredQualityHeight, setPreferredQualityHeight] = useState<
@@ -278,11 +284,21 @@ export function MediaPlayer({
   const [stats, setStats] = useState<PlayerStats | null>(null);
   const [resumeToast, setResumeToast] = useState<number | null>(null);
 
+  const initialAudioId = useMemo(() => {
+    const saved = loadAudioPreference(fileKey);
+    if (saved !== undefined && audioTracks.some((track) => track.index === saved)) {
+      return saved;
+    }
+    return audioTracks.find((track) => track.default)?.index ?? 0;
+  }, [audioTracks, fileKey]);
+
   const engine = useMediaEngine({
     mediaRef,
     source,
     fileKey,
     preferredQualityHeight,
+    initialAudioId,
+    bufferAheadSeconds: preBufferSeconds,
     onReady,
     onSourceError,
     onPlaybackError,
@@ -315,7 +331,9 @@ export function MediaPlayer({
           language: track.language ?? meta?.language ?? null,
           codec: meta?.codec ?? null,
           channels: track.channels ?? meta?.channels ?? null,
-          default: track.default,
+          // Prefer the source metadata: for the remux path the engine's flag
+          // marks the preferred track, not necessarily the file's default.
+          default: meta?.default ?? track.default,
         };
       });
     } else {
@@ -594,6 +612,7 @@ export function MediaPlayer({
       autoplayNext,
       controlBackgroundOpacity,
       hideControlsOnSpacebarPause,
+      preBuffer,
     });
   }, [
     volume,
@@ -603,6 +622,7 @@ export function MediaPlayer({
     autoplayNext,
     controlBackgroundOpacity,
     hideControlsOnSpacebarPause,
+    preBuffer,
   ]);
 
   // ── Media element events ──────────────────────────────────────────────────
@@ -1141,7 +1161,7 @@ export function MediaPlayer({
     if (
       saved !== undefined &&
       saved >= 0 &&
-      saved < engine.audioTracks.length &&
+      engine.audioTracks.some((track) => track.id === saved) &&
       engine.selectedAudio !== saved
     ) {
       engine.selectAudio(saved);
@@ -1808,10 +1828,17 @@ export function MediaPlayer({
         </div>
       )}
 
-      {/* Toasts: download errors and resume */}
+      {/* Toasts: download errors, resume, and audio switching */}
       {(downloadError !== null ||
-        (resumeToast !== null && status === "ready")) && (
+        (resumeToast !== null && status === "ready") ||
+        engine.switchingAudio) && (
         <div className="absolute bottom-24 left-3 z-[60] flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2">
+          {engine.switchingAudio && (
+            <div className="flex max-w-full items-center gap-2 rounded-lg border border-white/10 bg-neutral-900/95 px-3 py-2 text-xs text-white shadow-xl backdrop-blur">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              <span className="truncate">Switching audio track…</span>
+            </div>
+          )}
           {downloadError !== null && (
             <div className="flex max-w-full items-center gap-2 rounded-lg border border-red-400/30 bg-red-950/90 px-3 py-2 text-xs text-red-100 shadow-xl backdrop-blur">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -2014,6 +2041,7 @@ export function MediaPlayer({
               selectedId={selectedAudioId}
               onSelect={handleSelectAudio}
               switchable={engine.switchableAudio}
+              switching={engine.switchingAudio}
             />
           )}
 
@@ -2073,6 +2101,9 @@ export function MediaPlayer({
             hideControlsOnSpacebarPause={hideControlsOnSpacebarPause}
             onHideControlsOnSpacebarPauseChange={setHideControlsOnSpacebarPause}
             showPauseControlsOption={isVideo}
+            preBuffer={preBuffer}
+            onPreBufferChange={setPreBuffer}
+            showPreBufferOption={isCloudSource}
             hasNext={hasNextValue}
             statsOpen={statsOpen}
             onToggleStats={() => setStatsOpen((current) => !current)}

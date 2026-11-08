@@ -309,6 +309,8 @@ export interface TriggerDownloadParams {
   fileName:     string;
   downloadType: "http" | "torrent" | "hls";
   fileIndices?: number[] | null;
+  /** MP4 target for MEGA workers; null/undefined keeps the original file. */
+  outputFormat?: string | null;
 }
 
 export interface WorkerLocalFile {
