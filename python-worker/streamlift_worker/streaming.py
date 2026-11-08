@@ -226,6 +226,9 @@ class ProbeInfo:
     pix_fmt: Optional[str] = None
     frame_rate: Optional[float] = None
     video_bitrate: Optional[int] = None
+    color_transfer: Optional[str] = None
+    color_primaries: Optional[str] = None
+    color_space: Optional[str] = None
     audio_streams: list[AudioTrack] = field(default_factory=list)
     subtitle_streams: list[SubtitleTrack] = field(default_factory=list)
     chapters: list[Chapter] = field(default_factory=list)
@@ -241,6 +244,13 @@ class ProbeInfo:
     @property
     def has_multiple_audio(self) -> bool:
         return len(self.audio_streams) > 1
+
+    @property
+    def is_hdr(self) -> bool:
+        """True for PQ/HLG or BT.2020 sources that need tone-mapping to SDR."""
+        transfer = (self.color_transfer or "").lower()
+        primaries = (self.color_primaries or "").lower()
+        return transfer in {"smpte2084", "arib-std-b67"} or primaries == "bt2020"
 
     def can_copy_video(self, caps: PlaybackCaps) -> bool:
         if not self.has_video:
@@ -693,6 +703,9 @@ def _probe(path: str) -> Optional[ProbeInfo]:
     pix_fmt: Optional[str] = None
     frame_rate: Optional[float] = None
     video_bitrate: Optional[int] = None
+    color_transfer: Optional[str] = None
+    color_primaries: Optional[str] = None
+    color_space: Optional[str] = None
     audio_streams: list[AudioTrack] = []
     subtitle_streams: list[SubtitleTrack] = []
 
@@ -707,6 +720,9 @@ def _probe(path: str) -> Optional[ProbeInfo]:
             video_index = stream.get("index")
             video_codec = stream.get("codec_name")
             pix_fmt = stream.get("pix_fmt")
+            color_transfer = stream.get("color_transfer")
+            color_primaries = stream.get("color_primaries")
+            color_space = stream.get("color_space")
             frame_rate = _parse_rate(stream.get("avg_frame_rate")) or _parse_rate(
                 stream.get("r_frame_rate")
             )
@@ -786,6 +802,9 @@ def _probe(path: str) -> Optional[ProbeInfo]:
         pix_fmt=pix_fmt,
         frame_rate=frame_rate,
         video_bitrate=video_bitrate,
+        color_transfer=color_transfer,
+        color_primaries=color_primaries,
+        color_space=color_space,
         audio_streams=audio_streams,
         subtitle_streams=subtitle_streams,
         chapters=chapters,

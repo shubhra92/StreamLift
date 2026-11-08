@@ -106,8 +106,22 @@ def status_update(
     error_msg: str = "",
     location_path: str | None = None,
     cloud_file_handle: str | None = None,
+    file_name: str | None = None,
+    file_type: str | None = None,
+    file_size: int | None = None,
+    audio_tracks: list[dict] | None = None,
+    subtitle_tracks: list[dict] | None = None,
 ) -> None:
-    """Notify the backend when a download completes or fails."""
+    """Notify the backend when a download completes or fails.
+
+    ``file_name``/``file_type``/``file_size`` let the worker report the final
+    artifact after an optional conversion (e.g. ``movie.mkv`` → ``movie.mp4``),
+    so the dashboard's Cloud Watch gating and size display use the real file.
+
+    ``audio_tracks``/``subtitle_tracks`` describe the tracks preserved in the
+    converted MP4. Subtitle entries include the MEGA share URL of the extracted
+    WebVTT sidecar so Cloud Watch can offer them as selectable tracks.
+    """
     payload: dict[str, Any] = {
         "workerId":   config.worker_id,
         "authToken":  config.auth_token,
@@ -120,6 +134,16 @@ def status_update(
         payload["locationPath"] = location_path
     if cloud_file_handle:
         payload["cloudFileHandle"] = cloud_file_handle
+    if file_name:
+        payload["fileName"] = file_name
+    if file_type:
+        payload["fileType"] = file_type
+    if file_size is not None:
+        payload["fileSize"] = file_size
+    if audio_tracks is not None:
+        payload["audioTracks"] = audio_tracks
+    if subtitle_tracks is not None:
+        payload["subtitleTracks"] = subtitle_tracks
     _post(config, "/api/worker/status-update", payload)
 
 
@@ -155,6 +179,7 @@ def report_share_link(
     config: WorkerConfig,
     download_id: str,
     share_url: str,
+    subtitle_tracks: list[dict] | None = None,
 ) -> None:
     """Persist a worker-created MEGA share URL on the download row.
 
@@ -162,6 +187,9 @@ def report_share_link(
     backend stores it so the download/external icons survive the worker going
     offline. Best-effort: failures are swallowed (the frontend can retry the
     share endpoint, which re-posts).
+
+    ``subtitle_tracks`` lets the same request repair missing sidecar links that
+    were not created at upload time.
     """
     payload: dict[str, Any] = {
         "workerId":     config.worker_id,
@@ -169,6 +197,8 @@ def report_share_link(
         "downloadId":   download_id,
         "cloudShareUrl": share_url,
     }
+    if subtitle_tracks is not None:
+        payload["subtitleTracks"] = subtitle_tracks
     _post(config, "/api/worker/share-link", payload)
 
 

@@ -25,6 +25,10 @@ _mega_client: Optional[Any] = None  # lazy singleton
 # Powers on-demand share-link creation without re-resolving nodes by name.
 _cloud_nodes: dict[str, str] = {}
 
+# download_id → subtitle sidecar track reports (with node ids). Lets the
+# on-demand share endpoint re-mint links if the immediate link creation failed.
+_cloud_sidecars: dict[str, list[dict]] = {}
+
 
 class UploadCancelled(Exception):
     """Raised by upload progress callbacks when the user cancels a download."""
@@ -159,6 +163,33 @@ def register_uploaded_node(download_id: str, node_id: str) -> None:
         _cloud_nodes[download_id] = node_id
 
 
+def register_uploaded_sidecars(download_id: str, tracks: list[dict]) -> None:
+    """Remember subtitle sidecar node ids for on-demand share-link retries."""
+    if tracks:
+        _cloud_sidecars[download_id] = tracks
+
+
+def create_share_link_for_node(
+    config: WorkerConfig, node_id: str, file_name: str = ""
+) -> Optional[str]:
+    """Create a public MEGA share URL for one uploaded file node."""
+    client = get_mega_client(config)
+    files = getattr(client, "files", None)
+    node = files.get(node_id) if files and node_id else None
+    if node is None and file_name:
+        found = client.find(file_name)
+        if isinstance(found, tuple) and len(found) > 0 and files:
+            node = files.get(found[0])
+    if node is None:
+        return None
+    try:
+        link = node.link()
+        return link if isinstance(link, str) and link else None
+    except Exception as e:
+        logger.log("error", f"Could not create share link for node {node_id}: {e}")
+        return None
+
+
 def create_node_share_link(
     config: WorkerConfig, download_id: str, file_name: str = ""
 ) -> Optional[str]:
@@ -186,6 +217,21 @@ def create_node_share_link(
     except Exception as e:
         logger.log("error", f"Could not create share link for {download_id}: {e}")
         return None
+
+
+def create_sidecar_share_links(
+    config: WorkerConfig, download_id: str
+) -> list[dict]:
+    """Re-mint any missing subtitle sidecar share links for *download_id*."""
+    tracks = _cloud_sidecars.get(download_id) or []
+    result: list[dict] = []
+    for track in tracks:
+        url = track.get("url")
+        if not url:
+            url = create_share_link_for_node(config, track.get("nodeId") or "")
+        if url:
+            result.append({**track, "url": url})
+    return result
 
 
 def _is_session_error(exc: Exception) -> bool:
@@ -325,6 +371,29 @@ def _expire_session(config: WorkerConfig) -> None:
         logger.log("warning", f"Could not clear stale Mega session: {e}")
 
 
+def ensure_folder(config: WorkerConfig, folder_name: str) -> Optional[str]:
+    """Create or reuse a folder in the MEGA root and return its node id.
+
+    ``create_folder`` is idempotent: it walks existing children by name and
+    only creates missing path segments. Returns ``None`` when the name resolves
+    to a file or MEGA rejects the request, so callers can fall back to the root.
+    """
+    try:
+        client = get_mega_client(config)
+        folder = client.create_folder(folder_name)
+        if not getattr(folder, "directory", False):
+            logger.log(
+                "warning",
+                f"MEGA node {folder_name!r} exists but is not a folder",
+            )
+            return None
+        node_id = getattr(folder, "node_id", None)
+        return node_id if isinstance(node_id, str) and node_id else None
+    except Exception as e:
+        logger.log("warning", f"Could not create MEGA folder {folder_name!r}: {e}")
+        return None
+
+
 def upload_file_to_mega(
     config: WorkerConfig,
     file_path: str,
@@ -333,10 +402,12 @@ def upload_file_to_mega(
     progress_total: Optional[int] = None,
     progress_offset: int = 0,
     stall_cb: Optional[Callable[[float], None]] = None,
+    dest: Optional[str] = None,
 ) -> str:
     """
     Stream a local file to Mega, then delete it.
     Opens the file as a stream — avoids loading it all into memory.
+    Uploads into the folder node *dest* when given, otherwise the root.
     Returns the uploaded node id (truthy string) on success, or "" on failure.
     """
     try:
@@ -356,6 +427,7 @@ def upload_file_to_mega(
                 progress_offset=progress_offset,
                 stall_cb=stall_cb,
                 reopen=_open_stream,
+                dest=dest,
             )
         if handle:
             try:

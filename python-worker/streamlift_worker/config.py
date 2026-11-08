@@ -42,6 +42,25 @@ HLS_MAX_RATE         = "5M"   # cap the transcode bitrate so playback never star
 HLS_MAX_BUFSIZE      = "10M"
 PLAYBACK_DIR_NAME    = ".playback"  # worker-side playback workspace
 
+# ── Stored-download conversion (MEGA workers → browser-playable MP4) ─────────
+# Applied once, after the download finishes and before the MEGA upload. The
+# output is H.264 8-bit yuv420p + AAC-LC stereo + faststart so browsers and
+# the Cloud Watch page can play it without a worker-side transcode later.
+CONVERT_DIR_NAME        = ".convert"
+CONVERT_PRESET          = "veryfast"
+CONVERT_CRF             = 21
+CONVERT_AUDIO_BITRATE   = "160k"
+CONVERT_AUDIO_CHANNELS  = 2
+CONVERT_MAX_RATE        = "12M"
+CONVERT_MAX_BUFSIZE     = "24M"
+# Original-resolution conversions may keep 4K, so give the encoder more room.
+CONVERT_MAX_RATE_NATIVE = "25M"
+CONVERT_MAX_BUFSIZE_NATIVE = "50M"
+CONVERT_1080_MAX_EDGE   = 1920   # long edge; works for landscape and portrait
+CONVERT_720_MAX_EDGE    = 1280
+CONVERT_PROGRESS_EVERY  = 5      # seconds between live conversion log lines
+CONVERT_DISK_HEADROOM   = 1.15   # require free > input size * this
+
 # Playback pre-roll / prefetch. The first batch is started as soon as a video
 # rendition playlist is requested (not when the first segment is requested),
 # and the next batch starts when the previous one finishes so the encoder

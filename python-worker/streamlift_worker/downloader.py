@@ -11,6 +11,7 @@ Respects cancel flags set via the worker's DELETE /download/{id} endpoint.
 """
 
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -23,7 +24,7 @@ from typing import Any, Optional
 import psutil
 import requests
 
-from streamlift_worker import api, logger, mega
+from streamlift_worker import api, logger, mega, transcode
 from streamlift_worker.config import WorkerConfig
 from streamlift_worker.local_files import downloads_dir, record_completed_files
 
@@ -170,6 +171,228 @@ def _make_upload_progress_callback(download_id: str, current_task: dict):
     return _progress, _stall
 
 
+# ── Optional browser-format conversion (MEGA workers only) ───────────────────
+
+# Minimal MIME map for worker images without a system mime.types database.
+# The final artifact is reported to the dashboard, and `.mp4` must map to
+# `video/mp4` so Cloud Watch/browser playback gating works.
+_FALLBACK_MIME_TYPES = {
+    "mp4": "video/mp4",
+    "m4v": "video/x-m4v",
+    "webm": "video/webm",
+    "mkv": "video/x-matroska",
+    "mov": "video/quicktime",
+    "ogv": "video/ogg",
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+    "aac": "audio/aac",
+    "flac": "audio/flac",
+    "ogg": "audio/ogg",
+    "opus": "audio/opus",
+}
+
+
+def _mime_for_name(name: str) -> str:
+    mime, _ = mimetypes.guess_type(name)
+    if mime:
+        return mime
+    ext = os.path.splitext(name.rsplit("/", 1)[-1])[1].lstrip(".").lower()
+    return _FALLBACK_MIME_TYPES.get(ext, "application/octet-stream")
+
+
+def _single_artifact_metadata(files: list[str]) -> tuple[Optional[str], Optional[int]]:
+    """Return ``(name, size)`` for a single-file artifact.
+
+    Must be called *before* the uploader deletes the file or the local publish
+    step moves it, otherwise the size lookup fails with ENOENT.
+    """
+    if len(files) != 1:
+        return None, None
+    path = files[0]
+    try:
+        return os.path.basename(path), os.path.getsize(path)
+    except OSError:
+        return os.path.basename(path), None
+
+
+def _begin_converting(config: WorkerConfig, download_id: str, current_task: dict) -> None:
+    current_task["status"] = "converting"
+    current_task["progress"] = 0
+    api.status_update(config, download_id, "converting")
+
+
+def _convert_staged_file(
+    config: WorkerConfig,
+    download_id: str,
+    task: dict,
+    file_path: str,
+    file_name: str,
+    current_task: dict,
+) -> tuple[str, str, Optional[transcode.ConversionOutput]]:
+    """Convert the HTTP payload when the user picked an output format."""
+    target = transcode.normalize_output_format(task.get("outputFormat"))
+    if not target:
+        return file_path, file_name, None
+
+    _begin_converting(config, download_id, current_task)
+
+    def report(percent: float, speed: Optional[str]) -> None:
+        current_task["status"] = "converting"
+        current_task["progress"] = round(percent, 2)
+        if speed:
+            current_task["speed"] = speed
+
+    output = transcode.convert_file(
+        file_path,
+        target,
+        on_progress=report,
+        should_cancel=lambda: _is_cancelled(download_id),
+    )
+    current_task["fileName"] = output.basename
+    current_task.pop("speed", None)
+    return output.path, output.basename, output
+
+
+def _subtitle_folder_name(output: transcode.ConversionOutput) -> str:
+    """MEGA folder for one video's subtitle sidecars: ``<stem>.subtitle``."""
+    base = os.path.basename(output.basename or output.path)
+    stem = os.path.splitext(base)[0].strip()
+    # create_folder() treats "/" as a path separator; keep this a single folder.
+    stem = stem.replace("/", "_").replace("\\", "_").strip(" .")
+    if not stem:
+        stem = "video"
+    return f"{stem[:180]}.subtitle"
+
+
+def _upload_sidecars_to_mega(
+    config: WorkerConfig,
+    download_id: str,
+    output: Optional[transcode.ConversionOutput],
+    current_task: dict,
+) -> list[dict]:
+    """Upload extracted WebVTT sidecars to MEGA and mint share links.
+
+    Returns the reportable subtitle tracks. Sidecars are tiny; failures are
+    logged and skipped so a subtitle problem never fails the video download.
+    """
+    if output is None:
+        return []
+    tracks = [
+        track
+        for track in output.subtitle_tracks
+        if not track.bitmap and track.sidecar_path
+    ]
+    if not tracks:
+        return []
+
+    folder_name = _subtitle_folder_name(output)
+    folder_id = mega.ensure_folder(config, folder_name)
+    if folder_id:
+        logger.log("info", f"Uploading subtitle sidecars to MEGA folder: {folder_name}")
+    else:
+        logger.log(
+            "warning",
+            f"Could not create MEGA folder {folder_name!r}; uploading sidecars to the root",
+        )
+
+    current_task["status"] = "uploading"
+    uploaded: list[dict] = []
+    for track in tracks:
+        path = track.sidecar_path or ""
+        if not os.path.isfile(path):
+            logger.log("warning", f"Subtitle sidecar is missing: {path}")
+            continue
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = None
+        name = os.path.basename(path)
+        logger.log("info", f"Uploading subtitle sidecar: {name}")
+        try:
+            handle = mega.upload_file_to_mega(config, path, name, dest=folder_id)
+            if not handle:
+                logger.log("warning", f"Could not upload subtitle sidecar: {name}")
+                continue
+            track.node_id = handle
+            track.size = size
+            # The node id resolves immediately; the path is only a fallback for
+            # a restarted client that must look the sidecar up by name.
+            lookup = f"{folder_name}/{name}" if folder_id else name
+            track.url = mega.create_share_link_for_node(config, handle, lookup)
+        except mega.UploadCancelled:
+            raise
+        except Exception as exc:
+            # Sidecars are a bonus: a MEGA/subtitle failure must not fail the
+            # video download itself.
+            logger.log("warning", f"Subtitle sidecar upload failed for {name}: {exc}")
+            continue
+        if not track.url:
+            logger.log(
+                "warning",
+                f"Could not create a share link for subtitle sidecar: {name}",
+            )
+            continue
+        uploaded.append(track.as_report())
+
+    if uploaded:
+        mega.register_uploaded_sidecars(download_id, uploaded)
+        logger.log("info", f"Uploaded {len(uploaded)} subtitle sidecar(s)")
+    return uploaded
+
+
+def _convert_torrent_files(
+    config: WorkerConfig,
+    download_id: str,
+    task: dict,
+    files: list[str],
+    current_task: dict,
+) -> tuple[list[str], list[transcode.ConversionOutput]]:
+    """Convert selected video files; subtitles and extras are left untouched."""
+    target = transcode.normalize_output_format(task.get("outputFormat"))
+    if not target:
+        return files, []
+
+    candidates = {
+        path
+        for path in files
+        if os.path.isfile(path) and transcode.is_video_name(path)
+    }
+    if not candidates:
+        logger.log("info", "No video files selected — skipping format conversion")
+        return files, []
+
+    _begin_converting(config, download_id, current_task)
+    total = len(candidates)
+    position = 0
+    converted: list[str] = []
+    outputs: list[transcode.ConversionOutput] = []
+
+    for path in files:
+        if path not in candidates:
+            converted.append(path)
+            continue
+
+        def report(percent: float, speed: Optional[str], position: int = position) -> None:
+            overall = ((position + percent / 100) / total) * 100
+            current_task["status"] = "converting"
+            current_task["progress"] = round(overall, 2)
+            if speed:
+                current_task["speed"] = speed
+
+        output = transcode.convert_file(
+            path,
+            target,
+            on_progress=report,
+            should_cancel=lambda: _is_cancelled(download_id),
+        )
+        converted.append(output.path)
+        outputs.append(output)
+        position += 1
+
+    current_task.pop("speed", None)
+    return converted, outputs
+
+
 # ── HTTP download ─────────────────────────────────────────────────────────────
 
 def process_http_download(config: WorkerConfig, task: dict, current_task: dict) -> None:
@@ -217,8 +440,24 @@ def _process_http_download(config: WorkerConfig, task: dict, current_task: dict)
             return
 
         if config.download_location == "mega":
+            file_path, file_name, conversion = _convert_staged_file(
+                config, download_id, task, file_path, file_name, current_task
+            )
+            subtitle_tracks = _upload_sidecars_to_mega(
+                config, download_id, conversion, current_task
+            )
             _upload_staged_file_to_mega(
-                config, download_id, file_name, file_path, current_task
+                config,
+                download_id,
+                file_name,
+                file_path,
+                current_task,
+                audio_tracks=(
+                    [track.as_report() for track in conversion.audio_tracks]
+                    if conversion is not None
+                    else None
+                ),
+                subtitle_tracks=subtitle_tracks if conversion is not None else None,
             )
         else:
             published_path = _publish_staged_file(file_path, file_name)
@@ -232,6 +471,10 @@ def _process_http_download(config: WorkerConfig, task: dict, current_task: dict)
                 f"({os.path.getsize(published_path):,} bytes)",
             )
 
+    except transcode.TranscodeCancelled:
+        logger.log("info", "Conversion cancelled by user")
+        current_task["status"] = "failed"
+        api.status_update(config, download_id, "failed", "Cancelled by user")
     except mega.UploadCancelled:
         logger.log("info", "Mega upload cancelled by user")
         current_task["status"] = "failed"
@@ -326,6 +569,8 @@ def _upload_staged_file_to_mega(
     file_name: str,
     file_path: str,
     current_task: dict,
+    audio_tracks: Optional[list[dict]] = None,
+    subtitle_tracks: Optional[list[dict]] = None,
 ) -> None:
     """Upload an already-downloaded file to Mega, then report the result."""
     total = os.path.getsize(file_path)
@@ -348,7 +593,17 @@ def _upload_staged_file_to_mega(
         current_task["progress"] = 100
         current_task["status"]   = "completed"
         mega.register_uploaded_node(download_id, handle)
-        api.status_update(config, download_id, "completed", cloud_file_handle=handle)
+        api.status_update(
+            config,
+            download_id,
+            "completed",
+            cloud_file_handle=handle,
+            file_name=file_name,
+            file_type=_mime_for_name(file_name),
+            file_size=total,
+            audio_tracks=audio_tracks,
+            subtitle_tracks=subtitle_tracks,
+        )
         logger.log("info", f"HTTP download uploaded to Mega: {file_name}")
     else:
         current_task["status"] = "failed"
@@ -549,7 +804,15 @@ def _process_torrent_download(config: WorkerConfig, task: dict, current_task: di
                 "Selected torrent file(s) were not found after download"
             )
 
+        audio_tracks: Optional[list[dict]] = None
+        subtitle_tracks: Optional[list[dict]] = None
+
         if config.download_location == "mega":
+            files, conversion_outputs = _convert_torrent_files(
+                config, download_id, task, files, current_task
+            )
+            # Capture this before the MEGA uploader deletes the local file.
+            final_name, final_size = _single_artifact_metadata(files)
             current_task["status"]   = "uploading"
             current_task["progress"] = 0
             api.status_update(config, download_id, "uploading")
@@ -570,10 +833,22 @@ def _process_torrent_download(config: WorkerConfig, task: dict, current_task: di
             if not uploaded:
                 return
             cloud_handle = uploaded if isinstance(uploaded, str) else None
+
+            # Cloud Watch can only play single-file artifacts. Preserve track
+            # metadata and upload subtitle sidecars for that case; multi-file
+            # torrents still keep every track inside each MP4.
+            if len(files) == 1 and conversion_outputs:
+                conversion = conversion_outputs[0]
+                audio_tracks = [track.as_report() for track in conversion.audio_tracks]
+                subtitle_tracks = _upload_sidecars_to_mega(
+                    config, download_id, conversion, current_task
+                )
         else:
             published = _publish_staged_files(save_path, files)
             if not published:
                 raise RuntimeError("aria2c completed without producing a local file")
+            # Capture this after publishing: the staged path has been moved.
+            final_name, final_size = _single_artifact_metadata(published)
             record_completed_files(download_id, published)
             logger.log("info", f"Published {len(published)} torrent file(s) to {_downloads_dir()}")
             cloud_handle = None
@@ -583,10 +858,25 @@ def _process_torrent_download(config: WorkerConfig, task: dict, current_task: di
         location_path = None
         if config.download_location == "local":
             location_path = published[0] if len(published) == 1 else _downloads_dir()
-        api.status_update(config, download_id, "completed", location_path=location_path,
-                          cloud_file_handle=cloud_handle)
-        logger.log("info", f"Torrent task completed: {display_name}")
 
+        api.status_update(
+            config,
+            download_id,
+            "completed",
+            location_path=location_path,
+            cloud_file_handle=cloud_handle,
+            file_name=final_name,
+            file_type=_mime_for_name(final_name) if final_name else None,
+            file_size=final_size,
+            audio_tracks=audio_tracks,
+            subtitle_tracks=subtitle_tracks,
+        )
+        logger.log("info", f"Torrent task completed: {final_name or display_name}")
+
+    except transcode.TranscodeCancelled:
+        logger.log("info", "Torrent conversion cancelled by user")
+        current_task["status"] = "failed"
+        api.status_update(config, download_id, "failed", "Cancelled by user")
     except Exception as e:
         logger.log("error", f"Torrent download failed: {e}")
         current_task["status"] = "failed"

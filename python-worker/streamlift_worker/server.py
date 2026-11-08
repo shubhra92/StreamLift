@@ -248,6 +248,9 @@ class DownloadRequest(BaseModel):
     fileName:     str        = "download"
     downloadType: str        = "http"   # "http" | "torrent"
     fileIndices:  list[int] | None = None
+    # "mp4-1080" | "mp4-720" | "mp4-native" for MEGA workers; null/None keeps
+    # the original file. Older workers ignore the extra field.
+    outputFormat: str | None = None
 
 
 class ShareLinkRequest(BaseModel):
@@ -867,6 +870,7 @@ async def trigger_download(
         "fileName":     body.fileName,
         "downloadType": body.downloadType,
         "fileIndices":  json.dumps(body.fileIndices) if body.fileIndices else None,
+        "outputFormat": body.outputFormat,
     }
 
     # Start download in a background thread — don't block the HTTP response
@@ -942,7 +946,13 @@ async def create_download_share_link(
             status_code=404,
             detail="Could not locate the uploaded node for this download",
         )
-    api.report_share_link(_config, download_id, share_url)
+    sidecars = mega.create_sidecar_share_links(_config, download_id)
+    api.report_share_link(
+        _config,
+        download_id,
+        share_url,
+        subtitle_tracks=sidecars or None,
+    )
     logger.log("info", f"Share link created for download {download_id}")
     return {"success": True, "shareUrl": share_url}
 

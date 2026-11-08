@@ -223,6 +223,8 @@ def test_copy_safe_file_uses_progressive_mp4(media_env):
         "targetHeight": None,
         "encoder": None,
         "multiAudio": False,
+        "rendered": False,
+        "renderedQualities": [],
         "audioTracks": [
             {
                 "index": 0,
